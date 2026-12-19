@@ -3,6 +3,17 @@ Changelog
 
 .. currentmodule:: pylibsrtp
 
+1.2.0
+-----
+
+* Build binary wheels for free-threaded Python 3.14, and for free-threaded
+  Python 3.15 and newer using its stable ABI.
+* Make it safe to share a :class:`Session` between threads. Concurrent calls
+  could corrupt packets, even with the GIL, as it is released while calling
+  `libsrtp`_.
+* Build the binary wheels against `libsrtp`_ 2.8.3 (was 2.8.2) and OpenSSL
+  3.5.10 (was 3.5.9).
+
 1.1.0
 -----
 
