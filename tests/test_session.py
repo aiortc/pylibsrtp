@@ -1,5 +1,7 @@
 import dataclasses
 import secrets
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest import TestCase, skipUnless
 
 import pylibsrtp
@@ -319,6 +321,29 @@ class SessionTest(TestCase):
                 )
                 unprotected = rx_session.unprotect(protected)
                 self.assertEqual(unprotected, RTP)
+
+    def test_shared_between_threads(self) -> None:
+        key = secrets.token_bytes(30)
+        tx_session = Session(Policy(key=key, ssrc_type=Policy.SSRC_ANY_OUTBOUND))
+        rx_session = Session(Policy(key=key, ssrc_type=Policy.SSRC_ANY_INBOUND))
+        thread_count = 4
+        barrier = Barrier(thread_count)
+
+        def roundtrip(ssrc: int) -> None:
+            barrier.wait()
+            for seq in range(2000):
+                # Each thread has its own stream, and payload length.
+                rtp = (
+                    b"\x80\x08"
+                    + seq.to_bytes(2, "big")
+                    + bytes(4)
+                    + ssrc.to_bytes(4, "big")
+                    + bytes([ssrc]) * (200 * ssrc)
+                )
+                self.assertEqual(rx_session.unprotect(tx_session.protect(rtp)), rtp)
+
+        with ThreadPoolExecutor(thread_count) as executor:
+            list(executor.map(roundtrip, range(1, thread_count + 1)))
 
 
 @dataclasses.dataclass
