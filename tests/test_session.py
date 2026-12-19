@@ -1,5 +1,7 @@
 import dataclasses
 import secrets
+import sys
+import sysconfig
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from unittest import TestCase, skipUnless
@@ -73,6 +75,13 @@ else:
             srtp_profile=Policy.SRTP_PROFILE_AEAD_AES_256_GCM,
         ),
     ]
+
+
+class FreeThreadingTest(TestCase):
+    @skipUnless(sysconfig.get_config_var("Py_GIL_DISABLED"), "Python has a GIL")
+    def test_gil_stays_disabled(self) -> None:
+        # Importing an extension module which needs the GIL turns it back on.
+        self.assertFalse(getattr(sys, "_is_gil_enabled")())
 
 
 class PolicyTest(TestCase):
