@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from socket import htonl
+from threading import Lock
 from typing import Any, cast
 
 from ._binding import ffi, lib
@@ -96,6 +97,9 @@ class Policy:
     ) -> None:
         # cffi's type stubs do not know the fields of the C struct.
         self._policy = cast(Any, ffi.new("srtp_policy_t *"))
+        # Held while changing the key and while libsrtp reads the policy, as the
+        # policy points to the key's memory.
+        self._lock = Lock()
         self._srtp_profile = srtp_profile
         self._use_cryptex = False
 
@@ -130,16 +134,18 @@ class Policy:
         """
         The SRTP master key + master salt.
         """
-        if self.__cdata is None:
+        cdata = self.__cdata
+        if cdata is None:
             return None
-        return bytes(ffi.buffer(self.__cdata))
+        return bytes(ffi.buffer(cdata))
 
     @key.setter
     def key(self, key: bytes | None) -> None:
         if key is None:
             # Clear the key.
-            self.__cdata = None
-            self._policy.key = ffi.NULL
+            with self._lock:
+                self._policy.key = ffi.NULL
+                self.__cdata = None
             return
 
         # Check the key is acceptable then assign it.
@@ -150,9 +156,11 @@ class Policy:
             raise TypeError("key must be bytes")
         if len(key) < expected_length:
             raise ValueError(f"key must contain at least {expected_length} bytes")
-        self.__cdata = ffi.new("unsigned char[]", len(key))
-        self.__cdata[0 : len(key)] = key
-        self._policy.key = self.__cdata
+        cdata = ffi.new("unsigned char[]", len(key))
+        cdata[0 : len(key)] = key
+        with self._lock:
+            self._policy.key = cdata
+            self.__cdata = cdata
 
     @property
     def srtp_profile(self) -> int:
@@ -225,20 +233,25 @@ class Session:
 
     If `policy` is not specified, streams should be added later using the
     :func:`add_stream` method.
+
+    A session can be shared between threads, its methods run one at a time.
     """
 
     def __init__(self, policy: Policy | None = None) -> None:
         srtp = ffi.new("srtp_t *")
 
         if policy is None:
-            _policy = ffi.NULL
+            _srtp_assert(lib.srtp_create(srtp, ffi.NULL))
         else:
-            _policy = policy._policy
-        _srtp_assert(lib.srtp_create(srtp, _policy))
+            with policy._lock:
+                _srtp_assert(lib.srtp_create(srtp, policy._policy))
 
         self._cdata = ffi.new("char[]", 1500)
         self._buffer = ffi.buffer(self._cdata)
         self._srtp = ffi.gc(srtp, lambda x: lib.srtp_dealloc(x[0]))
+        # libsrtp does not synchronise access to a session, and cffi releases the
+        # GIL while calling it. This also protects the buffer.
+        self._lock = Lock()
 
         if policy is not None:
             self.__apply_cryptex(policy)
@@ -250,8 +263,10 @@ class Session:
 
         :param policy: :class:`Policy`
         """
-        _srtp_assert(lib.srtp_add_stream(self._srtp[0], policy._policy))
-        self.__apply_cryptex(policy)
+        with self._lock:
+            with policy._lock:
+                _srtp_assert(lib.srtp_add_stream(self._srtp[0], policy._policy))
+            self.__apply_cryptex(policy)
 
     def remove_stream(self, ssrc: int) -> None:
         """
@@ -259,7 +274,8 @@ class Session:
 
         :param ssrc: :class:`int`
         """
-        _srtp_assert(lib.srtp_remove_stream(self._srtp[0], htonl(ssrc)))
+        with self._lock:
+            _srtp_assert(lib.srtp_remove_stream(self._srtp[0], htonl(ssrc)))
 
     def protect(self, packet: bytes) -> bytes:
         """
@@ -317,9 +333,10 @@ class Session:
 
         len_p = ffi.new("int *")
         len_p[0] = len(data)
-        self._buffer[0 : len(data)] = data
-        _srtp_assert(func(self._srtp[0], self._cdata, len_p))
-        return bytes(self._buffer[0 : len_p[0]])
+        with self._lock:
+            self._buffer[0 : len(data)] = data
+            _srtp_assert(func(self._srtp[0], self._cdata, len_p))
+            return bytes(self._buffer[0 : len_p[0]])
 
 
 lib.srtp_init()
