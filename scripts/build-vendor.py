@@ -177,10 +177,23 @@ def install_system_packages():
         # Only install packages inside manylinux containers, Alpine has no yum.
         return
 
-    # Required by OpenSSL's Configure.
-    packages = ["perl-IPC-Cmd", "perl-Time-Piece"]
-    if platform.machine() == "i686":
-        # There are no binary wheels for cffi on i686 anymore.
+    # Perl modules required to build OpenSSL. They are requested by module
+    # name, as the package which provides them varies: manylinux_2_39 splits
+    # them out of perl-interpreter.
+    packages = [
+        f"perl({module})"
+        for module in [
+            "File::Compare",
+            "File::Copy",
+            "FindBin",
+            "IPC::Cmd",
+            "Time::Piece",
+            "lib",
+        ]
+    ]
+    if platform.machine() in ("i686", "riscv64"):
+        # cffi has no binary wheels for some Python versions on i686 and none
+        # at all on riscv64, so it is built from source.
         packages.append("libffi-devel")
     run(["yum", "-y", "install", *packages])
 
